@@ -1,0 +1,68 @@
+version: '3.8'
+
+services:
+  backend:
+    build: 
+      context: .
+      dockerfile: backend/Dockerfile
+    ports:
+      - "8001:8001"
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - DATABASE_URL=sqlite:///./sql_app.db
+    depends_on:
+      - redis
+    volumes:
+      - ./backend:/app/backend
+
+  redis:
+    image: "redis:alpine"
+    ports:
+      - "6379:6379"
+
+  detection:
+    build: 
+      context: .
+      dockerfile: backend/Dockerfile
+    command: python -m backend.detection
+    environment:
+      - DATABASE_URL=sqlite:///./sql_app.db
+    depends_on:
+      - backend
+    volumes:
+      - ./backend:/app/backend
+
+  orchestrator:
+    build: 
+      context: .
+      dockerfile: backend/Dockerfile
+    command: python -m backend.orchestrator
+    environment:
+      - DATABASE_URL=sqlite:///./sql_app.db
+    depends_on:
+      - backend
+    volumes:
+      - ./backend:/app/backend
+
+  rollback:
+    build: 
+      context: .
+      dockerfile: backend/Dockerfile
+    command: python -m backend.rollback_service
+    environment:
+      - DATABASE_URL=sqlite:///./sql_app.db
+    depends_on:
+      - backend
+    volumes:
+      - ./backend:/app/backend
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_API_URL=http://localhost:8001/api/v1
+    depends_on:
+      - backend

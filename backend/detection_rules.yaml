@@ -1,0 +1,334 @@
+# Lateral Movement Detection Rules Configuration
+# Rule format: Each rule defines detection logic for specific attack patterns
+# Score: Impact severity (0-100)
+# Enabled: Toggle rule on/off without deletion
+
+rules:
+  # ========== PIVOT & LATERAL MOVEMENT RULES ==========
+  
+  - rule_id: PV-001
+    name: "Workstation to DC Pivot"
+    description: "Detects multi-hop lateral movement from workstation through server to domain controller"
+    enabled: true
+    score: 80
+    severity: critical
+    category: pivot
+    conditions:
+      path_length: 3  # A -> B -> C
+      source_type: workstation
+      intermediate_type: server
+      destination_type: domain_controller
+      same_user: true
+      time_window_minutes: 15
+    tags: [privilege-escalation, lateral-movement, mitre-t1021]
+  
+  - rule_id: PV-002
+    name: "Server to Server Lateral Movement"
+    description: "Detects direct lateral movement between server systems"
+    enabled: true
+    score: 60
+    severity: high
+    category: lateral
+    conditions:
+      source_type: server
+      destination_type: server
+      direct_connection: true
+    tags: [lateral-movement, server-hopping, mitre-t1021]
+  
+  - rule_id: PV-003
+    name: "Workstation Direct DC Access"
+    description: "Detects workstation directly accessing domain controller (bypass jump host)"
+    enabled: true
+    score: 85
+    severity: critical
+    category: policy-violation
+    conditions:
+      source_type: workstation
+      destination_type: domain_controller
+      direct_connection: true
+      protocols: [SMB, RDP, LDAP, Kerberos]
+    tags: [privilege-escalation, policy-violation, mitre-t1021.002]
+  
+  - rule_id: PV-004
+    name: "Authentication Burst with Success"
+    description: "Detects brute-force or password spray: multiple failures followed by success"
+    enabled: true
+    score: 70
+    severity: high
+    category: credential-attack
+    conditions:
+      failed_attempts_threshold: 5
+      success_after_failures: true
+      time_window_minutes: 10
+      same_source: true
+    tags: [brute-force, password-spray, mitre-t1110]
+  
+  - rule_id: PV-005
+    name: "SMB/RDP Connection Spike"
+    description: "Detects single host initiating connections to many targets (worm-like behavior)"
+    enabled: true
+    score: 75
+    severity: high
+    category: lateral
+    conditions:
+      unique_destinations_threshold: 5
+      time_window_minutes: 10
+      protocols: [SMB, RDP]
+      same_source: true
+    tags: [lateral-movement, reconnaissance, mitre-t1021]
+  
+  - rule_id: PV-006
+    name: "Off-Hours Admin Login"
+    description: "Detects privileged account login outside business hours"
+    enabled: true
+    score: 55
+    severity: medium
+    category: suspicious-timing
+    conditions:
+      privileged_users: [admin, administrator, root, domain_admin]
+      time_ranges:
+        - start: "22:00"
+          end: "06:00"
+        - days: [Saturday, Sunday]
+      exclude_maintenance_windows: true
+    tags: [after-hours, suspicious-timing, mitre-t1078]
+  
+  - rule_id: PV-007
+    name: "First-Time Admin Access"
+    description: "Detects admin account accessing a host for the first time"
+    enabled: true
+    score: 50
+    severity: medium
+    category: anomaly
+    conditions:
+      privileged_users: [admin, administrator, domain_admin]
+      historical_baseline: true
+      lookback_days: 30
+    tags: [anomaly, credential-misuse, mitre-t1078.002]
+  
+  - rule_id: PV-008
+    name: "Repeated NTLM Usage"
+    description: "Detects excessive NTLM authentication (potential Pass-the-Hash)"
+    enabled: true
+    score: 65
+    severity: high
+    category: credential-attack
+    conditions:
+      auth_protocol: NTLM
+      kerberos_available: true  # NTLM used when Kerberos should work
+      repeated_attempts_threshold: 3
+      time_window_minutes: 5
+    tags: [pass-the-hash, credential-theft, mitre-t1550.002]
+  
+  - rule_id: PV-009
+    name: "Cross-Subnet Lateral Movement"
+    description: "Detects lateral movement across network boundaries"
+    enabled: true
+    score: 70
+    severity: high
+    category: lateral
+    conditions:
+      different_subnets: true
+      subnet_patterns:
+        trusted: ["10.0.0.0/8", "192.168.1.0/24"]
+        dmz: ["172.16.0.0/16"]
+      cross_boundary: true
+    tags: [lateral-movement, network-segmentation, mitre-t1021]
+
+  # ========== CREDENTIAL REUSE RULES ==========
+  
+  - rule_id: CR-001
+    name: "Credential Reuse Detection"
+    description: "Detects same user account accessing multiple hosts rapidly"
+    enabled: true
+    score: 50
+    severity: medium
+    category: credential-reuse
+    conditions:
+      unique_hosts_threshold: 3
+      time_window_minutes: 15
+      same_user: true
+    tags: [credential-reuse, lateral-movement, mitre-t1078]
+  
+  - rule_id: PV-010
+    name: "Multi-Hop Pivot Chain (3+ hops)"
+    description: "Detects extended pivot chains with 3 or more hops indicating manual attacker movement"
+    enabled: true
+    score: 90
+    severity: critical
+    category: pivot
+    conditions:
+      path_length: 4  # A -> B -> C -> D (3+ hops)
+      time_window_minutes: 45
+      same_user: true
+    tags: [lateral-movement, multi-hop, manual-attack, mitre-t1021]
+  
+  - rule_id: CR-002
+    name: "Impossible Travel (Internal)"
+    description: "Same user authenticating from different subnets within impossible timeframe"
+    enabled: true
+    score: 85
+    severity: critical
+    category: credential-theft
+    conditions:
+      same_user: true
+      different_subnets: true
+      time_window_minutes: 5
+      travel_impossible: true
+    tags: [credential-theft, impossible-travel, mitre-t1078]
+  
+  - rule_id: CR-003
+    name: "Service Account Interactive Login"
+    description: "Service account used for interactive login (RDP/console) - should be non-interactive only"
+    enabled: true
+    score: 75
+    severity: high
+    category: policy-violation
+    conditions:
+      account_type: service
+      logon_types: [10, 2, 7]  # RemoteInteractive, Interactive, Unlock
+      service_account_patterns: [svc_, service_, sa_]
+    tags: [service-account-abuse, policy-violation, mitre-t1078.003]
+  
+  - rule_id: CR-004
+    name: "Dormant Account Reactivation"
+    description: "Account inactive for extended period suddenly authenticates"
+    enabled: true
+    score: 70
+    severity: high
+    category: anomaly
+    conditions:
+      inactive_days_threshold: 90
+      historical_baseline: true
+    tags: [dormant-account, credential-misuse, mitre-t1078]
+  
+  - rule_id: AU-003
+    name: "Simultaneous Multi-Host Usage"
+    description: "Same account active on multiple servers with overlapping sessions (humanly impossible)"
+    enabled: true
+    score: 80
+    severity: high
+    category: credential-theft
+    conditions:
+      same_user: true
+      simultaneous_hosts_threshold: 3
+      time_overlap_seconds: 30
+    tags: [credential-theft, simultaneous-access, mitre-t1078]
+  
+  - rule_id: NF-003
+    name: "Sudden Admin Protocol Usage"
+    description: "Host with no history suddenly using admin protocols (SMB/RPC/WinRM)"
+    enabled: true
+    score: 65
+    severity: medium
+    category: anomaly
+    conditions:
+      protocols: [SMB, RPC, WinRM, PSRemote]
+      historical_baseline: true
+      no_prior_usage: true
+      lookback_days: 30
+    tags: [behavioral-anomaly, lateral-movement, mitre-t1021]
+  
+  - rule_id: CTX-003
+    name: "Non-Jump-Host Admin Access"
+    description: "Admin protocol access not originating from approved jump hosts"
+    enabled: true
+    score: 70
+    severity: high
+    category: policy-violation
+    conditions:
+      privileged_protocols: [SMB, RDP, WinRM, SSH]
+      source_not_in_jumphost_list: true
+      destination_requires_jumphost: true
+    tags: [policy-violation, jump-host-bypass, mitre-t1021]
+  
+  - rule_id: DC-001
+    name: "Multiple Hosts to DC Spike"
+    description: "Unusual number of different hosts authenticating to DC within short timeframe"
+    enabled: true
+    score: 75
+    severity: high
+    category: reconnaissance
+    conditions:
+      destination_type: domain_controller
+      unique_sources_threshold: 10
+      time_window_minutes: 10
+    tags: [reconnaissance, dc-targeting, mitre-t1087]
+  
+  - rule_id: DC-003
+    name: "Pivot Chain Culminating at DC"
+    description: "Correlation rule: Pivot chain detected followed by DC authentication"
+    enabled: true
+    score: 95
+    severity: critical
+    category: pivot
+    conditions:
+      prior_pivot_detected: true
+      destination_type: domain_controller
+      correlation_window_minutes: 30
+    tags: [lateral-movement, privilege-escalation, dc-compromise, mitre-t1078.002]
+  
+  - rule_id: HC-002
+    name: "High-Confidence Composite Attack"
+    description: "Pivot chain + off-hours + privileged account (near-certain compromise)"
+    enabled: true
+    score: 100
+    severity: critical
+    category: composite
+    conditions:
+      pivot_chain: true
+      off_hours: true
+      privileged_account: true
+    tags: [confirmed-threat, composite-detection, mitre-t1078]
+
+# ========== ALLOWLISTS ==========
+# These configurations reduce false positives
+
+allowlists:
+  # Jump hosts / Bastion servers (legitimate pivot points)
+  jump_hosts:
+    - hostname: JUMPHOST-01
+      ip: 192.168.1.100
+    - hostname: BASTION-01
+      ip: 10.0.0.50
+  
+  # Backup servers (legitimate multi-host access)
+  backup_servers:
+    - hostname: BACKUP-01
+      ip: 192.168.1.200
+  
+  # Monitoring/scanning systems
+  scanners:
+    - hostname: NESSUS-01
+      ip: 192.168.1.250
+    - hostname: NAGIOS-01
+      ip: 192.168.1.251
+  
+  # Privileged users with legitimate wide access
+  privileged_users:
+    - username: svc_backup
+      reason: Automated backup service
+    - username: svc_monitoring
+      reason: Infrastructure monitoring
+  
+  # Maintenance windows (time-based exceptions)
+  maintenance_windows:
+    - name: "Weekly Patching"
+      days: [Tuesday]
+      start_time: "02:00"
+      end_time: "04:00"
+    - name: "Monthly Maintenance"
+      days: [first_sunday]
+      start_time: "00:00"
+      end_time: "06:00"
+
+# ========== DETECTION ENGINE CONFIGURATION ==========
+
+engine_config:
+  check_interval_seconds: 10
+  time_window_minutes: 15
+  graph_prune_minutes: 30
+  alert_dedup_minutes: 1
+  max_graph_edges: 10000
+  enable_historical_baseline: false  # Set true after 30 days
+  baseline_lookback_days: 30

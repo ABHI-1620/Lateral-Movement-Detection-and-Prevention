@@ -1,0 +1,7 @@
+{
+    "agent_id": "uuid-placeholder",
+    "backend_url": "http://localhost:8000/api/v1/telemetry",
+    "poll_interval_seconds": 5,
+    "log_level": "INFO",
+    "event_ids_to_monitor": [4624, 4625]
+}
