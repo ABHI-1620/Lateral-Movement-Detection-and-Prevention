@@ -25,3 +25,38 @@ ENV/
 .idea/
 .vscode/
 *.log
+
+# Secrets — never commit
+.env
+
+# ML model binaries — regenerated automatically at runtime
+backend/ml_models/
+
+# SQLite databases — local dev only
+*.db
+
+# Node modules
+node_modules/
+
+# Claude Code personal config
+.claude/
+
+# Executables / binaries
+ngrok.exe
+*.exe
+
+# Temporary / generated files
+*.tmp
+backend/main.py.tmp
+
+# Generated figures and screenshots
+fig*.png
+final_research_poster.png
+poster.html
+capture_poster.js
+generate_conceptual.py
+generate_ieee_paper.py
+generate_presentation.py
+
+# Office documents
+~$*.docx

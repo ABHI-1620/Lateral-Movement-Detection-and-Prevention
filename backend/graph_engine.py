@@ -1,4 +1,3 @@
-import networkx as nx
 import logging
 from datetime import datetime, timedelta
 from typing import List, Dict, Any
@@ -7,6 +6,7 @@ logger = logging.getLogger("GraphEngine")
 
 class LateralGraph:
     def __init__(self):
+        import networkx as nx   # lazy import — stays off the startup path
         self.graph = nx.MultiDiGraph() # MultiDiGraph to allow multiple events between same nodes
         self.window_minutes = 15
 

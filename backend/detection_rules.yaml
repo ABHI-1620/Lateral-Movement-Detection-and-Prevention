@@ -107,17 +107,18 @@ rules:
     tags: [anomaly, credential-misuse, mitre-t1078.002]
   
   - rule_id: PV-008
-    name: "Repeated NTLM Usage"
-    description: "Detects excessive NTLM authentication (potential Pass-the-Hash)"
+    name: "Repeated NTLM Usage (Pass-the-Hash Indicator)"
+    description: "Detects excessive NTLM authentication where Kerberos should be used — classic Pass-the-Hash pattern"
     enabled: true
-    score: 65
-    severity: high
+    score: 85
+    severity: critical
     category: credential-attack
     conditions:
       auth_protocol: NTLM
-      kerberos_available: true  # NTLM used when Kerberos should work
+      kerberos_available: true
       repeated_attempts_threshold: 3
       time_window_minutes: 5
+      logon_type: 3   # Network logon
     tags: [pass-the-hash, credential-theft, mitre-t1550.002]
   
   - rule_id: PV-009
@@ -281,37 +282,382 @@ rules:
       privileged_account: true
     tags: [confirmed-threat, composite-detection, mitre-t1078]
 
+  # ========== ADVANCED: PASS-THE-HASH / PASS-THE-TICKET ==========
+
+  - rule_id: PTH-001
+    name: "Pass-the-Hash Detection (Event 4624 Type 3 + No Password)"
+    description: "Network logon (type 3) with NTLM auth and empty/null password — strong PTH indicator"
+    enabled: true
+    score: 90
+    severity: critical
+    category: credential-attack
+    conditions:
+      event_id: 4624
+      logon_type: 3
+      auth_package: NTLM
+      password_not_required: true
+      source_ip_not_local: true
+    tags: [pass-the-hash, credential-theft, mitre-t1550.002]
+
+  - rule_id: PTH-002
+    name: "Pass-the-Hash: Admin Share Access"
+    description: "Admin share (C$, ADMIN$, IPC$) access via NTLM from non-standard source"
+    enabled: true
+    score: 85
+    severity: critical
+    category: credential-attack
+    conditions:
+      event_id: 4624
+      logon_type: 3
+      auth_package: NTLM
+      target_share_patterns: ["ADMIN$", "C$", "IPC$"]
+    tags: [pass-the-hash, admin-share, mitre-t1550.002]
+
+  - rule_id: PTT-001
+    name: "Pass-the-Ticket Detection (Kerberos TGT Anomaly)"
+    description: "Kerberos ticket usage from unexpected source IP — possible stolen ticket"
+    enabled: true
+    score: 88
+    severity: critical
+    category: credential-attack
+    conditions:
+      event_id: 4769
+      failure_code: "0x0"
+      ticket_from_unexpected_ip: true
+      ticket_encryption: RC4   # Weak — attacker-forged tickets often use RC4
+    tags: [pass-the-ticket, kerberos, mitre-t1550.003]
+
+  - rule_id: PTT-002
+    name: "Pass-the-Ticket: Golden Ticket Indicator"
+    description: "Kerberos auth with anomalous ticket lifetime or forged PAC (EventID 4769 + 4672)"
+    enabled: true
+    score: 98
+    severity: critical
+    category: credential-attack
+    conditions:
+      event_id_sequence: [4672, 4769]
+      ticket_lifetime_days: 10          # Normal is 10 hours; 10 days = Golden Ticket
+      same_user: true
+      time_window_minutes: 5
+    tags: [golden-ticket, kerberos, mitre-t1558.001]
+
+  # ========== ADVANCED: BRUTE FORCE ==========
+
+  - rule_id: BF-001
+    name: "Password Spray Attack"
+    description: "Many accounts fail login from same source — classic password spray"
+    enabled: true
+    score: 80
+    severity: high
+    category: brute-force
+    conditions:
+      event_id: 4625
+      unique_target_accounts_threshold: 5
+      max_unique_passwords: 3           # Spray uses few passwords across many accounts
+      time_window_minutes: 10
+      same_source_ip: true
+    tags: [password-spray, brute-force, mitre-t1110.003]
+
+  - rule_id: BF-002
+    name: "Account Lockout Triggered"
+    description: "Account lockout detected (EventID 4740) — brute force in progress"
+    enabled: true
+    score: 75
+    severity: high
+    category: brute-force
+    conditions:
+      event_id: 4740
+      multiple_lockouts_threshold: 3
+      time_window_minutes: 30
+    tags: [account-lockout, brute-force, mitre-t1110.001]
+
+  - rule_id: BF-003
+    name: "RDP Brute Force"
+    description: "Repeated failed RDP logon attempts (logon_type=10) from same source"
+    enabled: true
+    score: 72
+    severity: high
+    category: brute-force
+    conditions:
+      event_id: 4625
+      logon_type: 10
+      failed_attempts_threshold: 10
+      time_window_minutes: 5
+      same_source_ip: true
+    tags: [rdp-brute-force, mitre-t1110.001, mitre-t1021.001]
+
+  # ========== ADVANCED: PRIVILEGE ESCALATION ==========
+
+  - rule_id: PE-001
+    name: "Special Privileges Assigned to New Logon"
+    description: "Event 4672 immediately after 4624 for non-standard privileged user"
+    enabled: true
+    score: 70
+    severity: high
+    category: privilege-escalation
+    conditions:
+      event_id_sequence: [4624, 4672]
+      time_window_seconds: 10
+      target_user_not_in_baseline: true
+    tags: [privilege-escalation, mitre-t1078.002]
+
+  - rule_id: PE-002
+    name: "Explicit Credential Usage (Runas / PtH Vector)"
+    description: "EventID 4648 — explicit credentials used while already logged in (runas, PtH, over-pass-hash)"
+    enabled: true
+    score: 78
+    severity: high
+    category: privilege-escalation
+    conditions:
+      event_id: 4648
+      target_account_different_from_logon: true
+      remote_target: true
+    tags: [runas, credential-theft, mitre-t1134.003]
+
+  - rule_id: PE-003
+    name: "Token Impersonation / Token Theft"
+    description: "Process accessing LSASS memory — credential dumping pattern"
+    enabled: true
+    score: 95
+    severity: critical
+    category: privilege-escalation
+    conditions:
+      target_process: lsass.exe
+      access_rights: [PROCESS_VM_READ, PROCESS_QUERY_INFORMATION]
+      source_process_not_trusted: true
+    tags: [credential-dumping, lsass, mitre-t1003.001]
+
+  # ========== ADVANCED: PERSISTENCE & EXECUTION ==========
+
+  - rule_id: EXEC-001
+    name: "Scheduled Task Created Remotely"
+    description: "EventID 4698 — new scheduled task created, especially on remote machines"
+    enabled: true
+    score: 82
+    severity: high
+    category: persistence
+    conditions:
+      event_id: 4698
+      task_created_remotely: true
+      unusual_trigger: true
+    tags: [persistence, scheduled-task, mitre-t1053.005]
+
+  - rule_id: EXEC-002
+    name: "Remote Service Installation"
+    description: "EventID 7045 — new service installed on system (common malware persistence)"
+    enabled: true
+    score: 88
+    severity: critical
+    category: persistence
+    conditions:
+      event_id: 7045
+      service_type: [kernel_driver, own_process, share_process]
+      service_name_anomaly: true   # Generic/random names
+    tags: [persistence, service-install, mitre-t1543.003]
+
+  - rule_id: EXEC-003
+    name: "WMI Remote Execution"
+    description: "WMI used for remote process execution — common attacker lateral movement technique"
+    enabled: true
+    score: 85
+    severity: critical
+    category: execution
+    conditions:
+      process_name: wmiprvse.exe
+      remote_source: true
+      child_process_created: true
+      suspicious_child_processes: [cmd.exe, powershell.exe, mshta.exe, wscript.exe, cscript.exe]
+    tags: [wmi-execution, lateral-movement, mitre-t1047]
+
+  - rule_id: EXEC-004
+    name: "PowerShell Remoting Execution"
+    description: "Incoming WinRM / PSRemoting connection executing PowerShell commands"
+    enabled: true
+    score: 80
+    severity: high
+    category: execution
+    conditions:
+      process_name: wsmprovhost.exe
+      parent_process: svchost.exe
+      remote_source: true
+      event_id: 4624
+      logon_type: 3
+    tags: [powershell-remoting, winrm, mitre-t1021.006]
+
+  - rule_id: EXEC-005
+    name: "PsExec / Remote Admin Tool Usage"
+    description: "ADMIN$ share access followed by remote process — PsExec/PsRemote pattern"
+    enabled: true
+    score: 87
+    severity: critical
+    category: execution
+    conditions:
+      event_id: 4624
+      logon_type: 3
+      service_created_after: true
+      service_image_path_patterns: ["PSEXESVC", "paexec", "remcom", "\\\\ADMIN\\$"]
+    tags: [psexec, living-off-the-land, mitre-t1570]
+
+  # ========== ADVANCED: KERBEROS ATTACKS ==========
+
+  - rule_id: KERB-001
+    name: "Kerberoasting Attack"
+    description: "Multiple Kerberos service ticket requests (EventID 4769) for RC4 encryption - offline cracking attempt"
+    enabled: true
+    score: 88
+    severity: critical
+    category: credential-attack
+    conditions:
+      event_id: 4769
+      encryption_type: RC4    # 0x17 = RC4, attackers request RC4 to crack offline
+      unique_spn_threshold: 3
+      time_window_minutes: 5
+      same_user: true
+    tags: [kerberoasting, credential-theft, mitre-t1558.003]
+
+  - rule_id: KERB-002
+    name: "AS-REP Roasting (No Pre-Auth Required)"
+    description: "EventID 4768 response without pre-auth — account vulnerable to AS-REP roasting"
+    enabled: true
+    score: 80
+    severity: high
+    category: credential-attack
+    conditions:
+      event_id: 4768
+      pre_auth_not_required: true
+      multiple_accounts_threshold: 2
+    tags: [asrep-roasting, kerberos, mitre-t1558.004]
+
+  - rule_id: KERB-003
+    name: "DCSync Attack (Replication Rights Abuse)"
+    description: "Non-DC account requesting directory replication — DCSync attempt"
+    enabled: true
+    score: 99
+    severity: critical
+    category: credential-attack
+    conditions:
+      event_id: 4662
+      access_mask: "0x100"     # DS-Replication-Get-Changes
+      object_type: domainDNS
+      source_not_domain_controller: true
+    tags: [dcsync, credential-dumping, mitre-t1003.006]
+
+  # ========== ADVANCED: RECONNAISSANCE ==========
+
+  - rule_id: RECON-001
+    name: "LDAP Reconnaissance"
+    description: "Excessive LDAP queries — enumeration of users, groups, OUs by non-admin"
+    enabled: true
+    score: 60
+    severity: medium
+    category: reconnaissance
+    conditions:
+      event_id: 1644   # LDAP expensive/inefficient search
+      query_count_threshold: 50
+      time_window_minutes: 5
+      non_admin_user: true
+    tags: [ldap-enum, reconnaissance, mitre-t1018]
+
+  - rule_id: RECON-002
+    name: "SMB Enumeration (NULL Session)"
+    description: "Anonymous/null session SMB connection — network share enumeration attempt"
+    enabled: true
+    score: 65
+    severity: medium
+    category: reconnaissance
+    conditions:
+      event_id: 4624
+      logon_type: 3
+      target_user_name: "ANONYMOUS LOGON"
+      target_share: IPC$
+    tags: [smb-enum, null-session, mitre-t1135]
+
+  - rule_id: RECON-003
+    name: "Network Port Scan Detection"
+    description: "Single host connecting to many unique ports on same target — port scanning"
+    enabled: true
+    score: 55
+    severity: medium
+    category: reconnaissance
+    conditions:
+      unique_ports_threshold: 20
+      time_window_minutes: 2
+      same_source: true
+      same_destination: true
+    tags: [port-scan, reconnaissance, mitre-t1046]
+
+  # ========== HIGH-CONFIDENCE COMPOSITE RULES ==========
+
+  - rule_id: HC-001
+    name: "Attack Chain: Spray → Pivot → DC"
+    description: "Password spray followed by lateral movement culminating in DC access — full attack chain"
+    enabled: true
+    score: 100
+    severity: critical
+    category: composite
+    conditions:
+      event_sequence:
+        - rule: BF-001
+        - rule: PV-001
+        - rule: DC-001
+      correlation_window_minutes: 60
+    tags: [full-attack-chain, composite, mitre-t1110, mitre-t1021, mitre-t1078]
+
+  - rule_id: HC-003
+    name: "Credential Dump + Lateral Movement"
+    description: "LSASS access followed by new auth from same host — dump then use credentials"
+    enabled: true
+    score: 98
+    severity: critical
+    category: composite
+    conditions:
+      event_sequence:
+        - rule: PE-003
+        - rule: PV-004
+      correlation_window_minutes: 30
+      same_source_host: true
+    tags: [credential-dumping, lateral-movement, composite, mitre-t1003]
+
+  - rule_id: HC-004
+    name: "Kerberoast → Lateral Movement"
+    description: "Kerberoasting followed by lateral movement with the same user account"
+    enabled: true
+    score: 95
+    severity: critical
+    category: composite
+    conditions:
+      event_sequence:
+        - rule: KERB-001
+        - rule: CR-001
+      same_user: true
+      correlation_window_minutes: 120
+    tags: [kerberoasting, lateral-movement, composite, mitre-t1558.003]
+
 # ========== ALLOWLISTS ==========
-# These configurations reduce false positives
 
 allowlists:
-  # Jump hosts / Bastion servers (legitimate pivot points)
   jump_hosts:
     - hostname: JUMPHOST-01
       ip: 192.168.1.100
     - hostname: BASTION-01
       ip: 10.0.0.50
   
-  # Backup servers (legitimate multi-host access)
   backup_servers:
     - hostname: BACKUP-01
       ip: 192.168.1.200
   
-  # Monitoring/scanning systems
   scanners:
     - hostname: NESSUS-01
       ip: 192.168.1.250
     - hostname: NAGIOS-01
       ip: 192.168.1.251
   
-  # Privileged users with legitimate wide access
   privileged_users:
     - username: svc_backup
       reason: Automated backup service
     - username: svc_monitoring
       reason: Infrastructure monitoring
   
-  # Maintenance windows (time-based exceptions)
   maintenance_windows:
     - name: "Weekly Patching"
       days: [Tuesday]
@@ -330,5 +676,28 @@ engine_config:
   graph_prune_minutes: 30
   alert_dedup_minutes: 1
   max_graph_edges: 10000
-  enable_historical_baseline: false  # Set true after 30 days
+  enable_historical_baseline: false
   baseline_lookback_days: 30
+
+  # Advanced rule engine settings
+  brute_force:
+    failed_attempts_window_minutes: 10
+    spray_unique_accounts_threshold: 5
+    rdp_attempts_threshold: 10
+    lockout_event_threshold: 3
+
+  kerberos:
+    rc4_request_threshold: 3           # Kerberoasting
+    ticket_lifetime_max_hours: 10      # Golden Ticket check
+    asrep_accounts_threshold: 2
+
+  privilege_escalation:
+    lsass_access_alert: true
+    scheduled_task_remote_alert: true
+    service_install_alert: true
+
+  lateral_movement:
+    wmi_remote_alert: true
+    psexec_pattern_alert: true
+    winrm_alert: true
+    admin_share_access_alert: true

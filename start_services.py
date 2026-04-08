@@ -23,7 +23,6 @@ def start_service(name, command, cwd=None):
             stderr=subprocess.PIPE
         )
         processes.append((name, proc))
-        time.sleep(2)
         return True
     except Exception as e:
         print(f"[ERROR] Failed to start {name}: {e}")
@@ -38,8 +37,7 @@ def stop_all_services():
             print(f"[STOP] {name}")
         except:
             pass
-    time.sleep(2)
-    
+
     # Force kill if needed
     for name, proc in processes:
         try:
@@ -93,30 +91,22 @@ def main():
     print("[INFO] Press Ctrl+C to stop all services\n")
     
     # 1. Start Backend API
+    # NOTE: Detection engine, ML engine, and data retention all run as background
+    # threads inside the backend process — no need to start them separately.
     if not start_service(
         "Backend API",
         f"{sys.executable} -m uvicorn backend.main:app --port 8001"
     ):
         stop_all_services()
         sys.exit(1)
-    
-    time.sleep(3)
-    
-    # 2. Start Detection Engine
-    if not start_service(
-        "Detection Engine",
-        f"{sys.executable} -m backend.detection"
-    ):
-        stop_all_services()
-        sys.exit(1)
-    
-    # 3. Start Orchestrator (optional)
+
+    # 2. Start Orchestrator (optional)
     start_service(
         "Orchestrator",
         f"{sys.executable} -m backend.orchestrator"
     )
-    
-    # 4. Start Rollback Service (optional)
+
+    # 3. Start Rollback Service (optional)
     start_service(
         "Rollback Service",
         f"{sys.executable} -m backend.rollback_service"

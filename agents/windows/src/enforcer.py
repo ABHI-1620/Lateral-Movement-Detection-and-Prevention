@@ -11,8 +11,8 @@ class WindowsEnforcer:
     def execute(self, command_type: str, params: dict):
         logger.info(f"Executing command: {command_type} with {params}")
         
-        if command_type == "QUARANTINE_HOST":
-            return self.quarantine_host(params.get("reason"))
+        if command_type == "QUARANTINE_HOST" or command_type == "ISOLATE":
+            return self.quarantine_host(params.get("reason", "API User Requested Isolation"))
         elif command_type == "BLOCK_IP":
             return self.block_ip(params.get("ip"))
         elif command_type.startswith("ROLLBACK_"):

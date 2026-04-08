@@ -98,9 +98,9 @@ def detect_pivot_chain(db: Session):
                 db.add(alert)
                 db.commit()
 
-from .detection_rules import RuleEngine
-
 def run_detection_loop():
+    # Lazy import inside the thread — keeps networkx off the main startup path
+    from .detection_rules import RuleEngine
     logger.info("Starting Detection Engine (Graph-based)...")
     rule_engine = RuleEngine()
     
@@ -142,29 +142,48 @@ def run_detection_loop():
                 for alert_msg in alerts:
                     logger.warning(f"ALERT GENERATED: {alert_msg}")
                     
-                    # Record detection metric
-                    rule_id = alert_msg.split(':')[0].strip() if ':' in alert_msg else "UNKNOWN"
-                    severity = "high" if "PV-" in rule_id else "medium"
+                    # ── Smart Deduplication & RuleID Extraction ──
+                    import re
+                    rule_id_match = re.search(r'^([A-Z0-9\-]+):', alert_msg)
+                    rule_id = rule_id_match.group(1) if rule_id_match else "UNKNOWN"
+                    
+                    # Try to extract a target host from the message for more granular deduplication
+                    # (e.g. from 'to ip-172-31...')
+                    target_match = re.search(r'to\s+([^\s,]+)', alert_msg)
+                    target_host = target_match.group(1) if target_match else "global"
+                    
+                    detection_time = (time.time() - detection_start) * 1000
+                    severity = "high" if any(p in rule_id for p in ["PV-", "CR-", "HC-", "PTH-", "PTT-"]) else "medium"
                     metrics_collector.record_detection(rule_id, detection_time, severity)
                     
-                    # Deduplication logic - increased to 5 minutes to match event window
+                    # Check for an existing alert with the SAME Rule ID and SAME Target Host within 5 mins
                     existing = db.query(Alert).filter(
-                        Alert.description == alert_msg,
+                        Alert.rule_id == rule_id,
+                        (Alert.description.like(f"%{target_host}%")) | (Alert.agent_id == target_host),
                         Alert.timestamp >= (datetime.utcnow() - timedelta(minutes=5))
-                    ).first()
+                    ).order_by(Alert.timestamp.desc()).first()
                     
-                    if not existing:
+                    if existing:
+                        # UPDATE: Just refresh the timestamp and description (contains latest count)
+                        logger.info(f"Deduplicated alert: Updating existing {rule_id} for {target_host}")
+                        existing.description = alert_msg
+                        existing.last_triggered = datetime.utcnow()
+                        db.commit()
+                    else:
+                        # INSERT: Brand new threat or cool-down expired
                         db_alert = Alert(
                             title="Graph Detection Alert",
+                            rule_id=rule_id,
                             description=alert_msg,
-                            severity="high",
+                            severity=severity,
                             timestamp=datetime.utcnow(),
-                            agent_id="global"
+                            last_triggered=datetime.utcnow(),
+                            agent_id=target_host if len(target_host) > 5 else "global"
                         )
                         db.add(db_alert)
                         db.commit()
                         
-                        # Notify API for WebSocket broadcast
+                        # Notify API for WebSocket broadcast (only for NEW alerts to avoid spam)
                         try:
                             import requests
                             notify_payload = {
